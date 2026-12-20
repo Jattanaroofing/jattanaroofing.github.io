@@ -25,7 +25,7 @@ const SNAP_START_LEN = history.length;   // where this visit started in the brow
 const SNAP_EMBED = SNAP_ONLY && (() => { try { return window.parent !== window && !!window.parent.IncSnapora; } catch { return false; } })();
 let snapTone = new URLSearchParams(location.search).get('tone') === 'light' ? 'light' : 'dark';
 if (SNAP_EMBED) document.documentElement.classList.add('snap-embed');
-const APP_VERSION = 'Update 69';   // shown at the bottom of Settings and Admin settings
+const APP_VERSION = 'Update 70';   // shown at the bottom of Settings and Admin settings
 // Shiftora is uploaded as index.html + app.js + styles.css + setup/: they must all come from the same update.
 // (GitHub can serve an older copy for up to 10 minutes right after an upload.)
 const HTML_BUILD = document.documentElement.dataset.build || '';
@@ -13068,6 +13068,7 @@ const CODE = [
   ['sql-update46', 'Database step AT — lunch and clock-out together (same site, within 5 minutes)', 'Run once, after step AS.'],
   ['sql-update47', 'Database step AU — “lunch and clock-out together” added to the work app policy', 'Run once, after step AT.'],
   ['sql-update48', 'Database step AV — phone-alert test with Shiftora closed, and pay stub deductions', 'Run once, after step AU.'],
+  ['sql-update49', 'Database step AW — IncAtor can see which job sites are Completed (read-only)', 'Run once, after step AV.'],
   ['sql-admin', 'Make yourself the first administrator', 'Edit the two values, then run once.'],
   ['fn-drive-backup', 'Backup function (drive-backup)', 'Paste into a new Supabase Edge Function named drive-backup.'],
   ['fn-push-alerts', 'Phone alerts function (push-alerts)', 'Paste into a new Supabase Edge Function named push-alerts. Turn “Verify JWT” off.'],
