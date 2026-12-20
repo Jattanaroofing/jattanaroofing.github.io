@@ -25,7 +25,7 @@ const SNAP_START_LEN = history.length;   // where this visit started in the brow
 const SNAP_EMBED = SNAP_ONLY && (() => { try { return window.parent !== window && !!window.parent.IncSnapora; } catch { return false; } })();
 let snapTone = new URLSearchParams(location.search).get('tone') === 'light' ? 'light' : 'dark';
 if (SNAP_EMBED) document.documentElement.classList.add('snap-embed');
-const APP_VERSION = 'Update 70';   // shown at the bottom of Settings and Admin settings
+const APP_VERSION = 'Update 71';   // shown at the bottom of Settings and Admin settings
 // Shiftora is uploaded as index.html + app.js + styles.css + setup/: they must all come from the same update.
 // (GitHub can serve an older copy for up to 10 minutes right after an upload.)
 const HTML_BUILD = document.documentElement.dataset.build || '';
@@ -8007,7 +8007,7 @@ function drawStamp(ctx, w, hgt, lines) {
   ctx.fillText(mark, w - pad - mw, hgt - pad - Math.round(fs * 0.25));
 }
 const toBlob = (canvas, q) => new Promise((res, rej) => canvas.toBlob((b) => (b ? res(b) : rej(new Error('Could not save the photo'))), 'image/jpeg', q));
-async function makePhoto(source, sw, sh, at, loc, crop = 1) {
+async function makePhoto(source, sw, sh, at, loc, crop = 1, stamp = true) {
   // crop > 1: digital zoom, the middle 1/crop of the picture
   const cw = sw / Math.max(1, crop), ch = sh / Math.max(1, crop);
   const scale = Math.min(1, PHOTO_MAX / Math.max(cw, ch));
@@ -8022,7 +8022,7 @@ async function makePhoto(source, sw, sh, at, loc, crop = 1) {
     ctx.drawImage(f, (sw - cw) / 2, (sh - ch) / 2, cw, ch, 0, 0, w, hgt);
     f.width = 0; f.height = 0;
   } else ctx.drawImage(source, 0, 0, w, hgt);
-  drawStamp(ctx, w, hgt, stampLines(at, loc));
+  if (stamp) drawStamp(ctx, w, hgt, stampLines(at, loc));
   const blob = await toBlob(c, 0.88);
   const ts = Math.min(1, THUMB_MAX / Math.max(w, hgt));
   const t = document.createElement('canvas'); t.width = Math.round(w * ts); t.height = Math.round(hgt * ts);
@@ -8477,19 +8477,26 @@ function parseJobAddress(text) {
 // the house number at the start ("787 Westpoint Dr" → 787); "17 Street" has none (that's the street's own name)
 const houseNum = (t) => { const m = String(t || '').trim().match(/^#?(?:\d+[a-z]?-)?(\d+[a-z]?)\s+([^\s,]+)/i); return m && !STREET_TYPES.has(m[2].toLowerCase().replace(/\.$/, '')) ? m[1].toLowerCase() : ''; };
 const streetKey = (t) => { const s = String(t || ''); return normStreet(houseNum(s) ? s.replace(/^\s*#?(?:\d+[a-z]?-)?\d+[a-z]?\s+/i, '') : s); };
-async function snapJobPhotos(jobs) {
+async function snapGroupKeys() {
   const groups = await db(S.sb.from('photo_group_overview').select('*').limit(2000));
-  const gs = groups.map((g) => {
+  return groups.map((g) => {
     const src = g.street || g.label || '';
     const num = houseNum(src) || houseNum(g.label);
     return { g, key: streetKey(src), loc: String(g.locality || '').trim().toLowerCase(), num };
   });
+}
+// the photo groups for one job address (street, town and house number), as IncAtor's job photos match them
+function snapAddressGroups(gs, a) {
+  const key = streetKey(a.street), loc = a.locality.toLowerCase(), num = a.num.toLowerCase();
+  return gs.filter((x) => x.key && x.key === key && (!x.loc || !loc || x.loc === loc) && (!x.num || !num || x.num === num)).map((x) => x.g);
+}
+async function snapJobPhotos(jobs) {
+  const gs = await snapGroupKeys();
   const out = {};
   for (const j of (jobs || []).slice(0, 10)) {
     const a = parseJobAddress(j.address);
     if (!a?.street) continue;
-    const key = streetKey(a.street), loc = a.locality.toLowerCase(), num = a.num.toLowerCase();
-    const hit = gs.filter((x) => x.key && x.key === key && (!x.loc || !loc || x.loc === loc) && (!x.num || !num || x.num === num)).map((x) => x.g);
+    const hit = snapAddressGroups(gs, a);
     if (!hit.length) continue;
     let q = S.sb.from('job_photos').select('*').in('group_id', hit.map((g) => g.id)).order('taken_at', { ascending: true }).limit(300);
     if (/^\d{4}-\d{2}-\d{2}$/.test(j.date || '')) q = q.gte('work_date', addDays(j.date, -60)).lte('work_date', addDays(j.date, 30));   // around the job's date
@@ -8498,7 +8505,8 @@ async function snapJobPhotos(jobs) {
     const url = await signUrls(photos.map((p) => p.thumb_path || p.storage_path));
     const withPhotos = hit.filter((g) => photos.some((p) => p.group_id === g.id));   // only the groups with photos around the job's date
     out[j.key] = { groups: withPhotos.map((g) => ({ id: g.id, label: g.label })),
-      photos: photos.map((p) => ({ id: p.id, group_id: p.group_id, thumb: url(p.thumb_path || p.storage_path), taken_at: p.taken_at, note: p.note || '', phase: p.phase || null })) };
+      photos: photos.map((p) => ({ id: p.id, group_id: p.group_id, thumb: url(p.thumb_path || p.storage_path), taken_at: p.taken_at, note: p.note || '', phase: p.phase || null,
+        src: p.src || null })) };   // 'incator:…' for photos that came from IncAtor's Job Photos (step AX), null for photos taken in Snapora / Shiftora
   }
   return out;
 }
@@ -8513,6 +8521,78 @@ async function snapShareJobs(jobs) {
   try { return await rpc('admin_incator_share', { p_jobs: list }); }
   catch (e) { if (/admin_incator_share|schema cache|function/i.test(String(e?.message || e))) return { stored: 0, why: 'step AI' }; throw e; }
 }
+// IncAtor's Job Photos → Snapora. IncAtor sends 1–3 photos of one job (or project) at a time:
+//   { job: {key, kind, address, date, wo, name}, photos: [{src: 'incator:…', blob, type, tag, note, at, w, h}] }
+// They go into that job's folder (the same match as jobPhotos: the address, with photos around the job's date; otherwise
+// Snapora's own folder for the street, made the usual way) through Snapora's normal photo pipeline (size, compression,
+// thumbnail, storage). A src Snapora has had before — even if the photo was deleted since — is skipped (database step AX).
+const SNAP_SRC = /^incator:[A-Za-z0-9._:~-]{1,190}$/;
+async function snapAddPhotos(d) {
+  const job = d.job || {};
+  const list = Array.isArray(d.photos) ? d.photos : [];
+  if (!list.length) throw new Error('No photos');
+  if (list.length > 10) throw new Error('At most 10 photos at a time');
+  for (const p of list) {
+    if (!SNAP_SRC.test(String(p?.src || ''))) throw new Error('A photo has no IncAtor id');
+    if (!(p.blob instanceof Blob) || !/^image\//.test(p.blob.type || p.type || 'image/jpeg')) throw new Error('A photo has no picture');
+  }
+  const srcs = [...new Set(list.map((p) => p.src))];
+  let seen;
+  try { seen = new Set(await rpc('incator_photos_seen', { p_srcs: srcs })); }
+  catch (e) { if (/incator_photos_seen|schema cache|function/i.test(String(e?.message || e))) throw new Error('Run Shiftora database step AX first'); throw e; }
+  const todo = [];
+  for (const p of list) if (!seen.has(p.src) && !todo.some((x) => x.src === p.src)) todo.push(p);
+  if (!todo.length) return { added: [], skipped: srcs };
+  const a = parseJobAddress(job.address);
+  if (!a?.street) throw new Error('The job has no street address');
+  // the job's folder: one that matches the address and has photos around the job's date (as jobPhotos shows them)
+  let gid = null;
+  const hit = snapAddressGroups(await snapGroupKeys(), a);
+  if (hit.length) {
+    let q = S.sb.from('job_photos').select('group_id, work_date').in('group_id', hit.map((g) => g.id)).order('taken_at', { ascending: false }).limit(300);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(job.date || '')) q = q.gte('work_date', addDays(job.date, -60)).lte('work_date', addDays(job.date, 30));
+    const near = await db(q);
+    if (near.length) {
+      const n = new Map();
+      near.forEach((p) => n.set(p.group_id, (n.get(p.group_id) || 0) + 1));
+      gid = [...n.entries()].sort((x, y) => y[1] - x[1])[0][0];
+    }
+  }
+  // Snapora's normal photo pipeline: resized and compressed the same way, plus the thumbnail
+  const me = S.me.employee_id;
+  const store = S.sb.storage.from(PHOTO_BUCKET);
+  const items = [];
+  for (const p of todo) {
+    const url = URL.createObjectURL(p.blob);
+    let ph;
+    try {
+      const img = new Image(); img.src = url; await img.decode();
+      const at = Date.parse(p.at) || Date.now();
+      ph = await makePhoto(img, img.naturalWidth, img.naturalHeight, at, null, 1, false);   // no stamp: IncAtor's photo as it was taken
+    } catch { throw new Error('A photo couldn’t be read'); }
+    finally { URL.revokeObjectURL(url); }
+    await snapPut(store, `${me}/${ph.id}.jpg`, ph.blob);
+    await snapPut(store, `${me}/${ph.id}_t.jpg`, ph.thumb);
+    URL.revokeObjectURL(ph.url);
+    items.push({ id: ph.id, src: p.src, path: `${me}/${ph.id}.jpg`, thumb_path: `${me}/${ph.id}_t.jpg`, taken_at: p.at || ph.takenAt,
+      phase: ['before', 'during', 'after'].includes(p.tag) ? p.tag : 'during', note: String(p.note || '').trim() || null,
+      width: ph.w, height: ph.h, size_bytes: ph.blob.size + ph.thumb.size });
+  }
+  const street = [a.num, a.street].filter(Boolean).join(' ');
+  const r = await rpc('add_incator_photos', { p_items: items, p_group_id: gid, p_street: street, p_locality: a.locality || null,
+    p_label: String(job.address || '').trim().slice(0, 160) || null });
+  // (another of the person's devices sent the same photo a moment earlier: the database put this copy's files in the clean-up)
+  if (r.added?.length && ['photos', 'admin/photos'].includes(currentRoute())) route();
+  return { added: r.added || [], skipped: [...srcs.filter((x) => seen.has(x)), ...(r.skipped || [])] };
+}
+async function snapPut(store, path, blob) {
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const { error } = await store.upload(path, blob, { contentType: 'image/jpeg', upsert: false, cacheControl: '31536000' });
+    if (!error || /exist|duplicate|409/i.test(`${error.message} ${error.statusCode || ''}`)) return;
+    if (attempt === 3 || /not found|row-level|security/i.test(error.message || '')) throw new Error(snapSetupError(error.message) || error.message || 'Upload failed');
+    await new Promise((r) => setTimeout(r, 800 * attempt));
+  }
+}
 function snapTell(msg) { if (SNAP_EMBED) { try { window.parent.postMessage(msg, location.origin); } catch { /* ignore */ } } }
 async function snapAnswer(d) {
   const reply = (x) => snapTell({ snapReply: d.id, ...x });
@@ -8521,6 +8601,7 @@ async function snapAnswer(d) {
     if (d.snapAsk === 'jobPhotos') return reply({ ok: true, data: await snapJobPhotos(d.jobs) });
     if (d.snapAsk === 'shareJobs') return reply({ ok: true, data: await snapShareJobs(d.jobs) });
     if (d.snapAsk === 'linkServer') return reply({ ok: true, data: await snapLinkServer(d) });
+    if (d.snapAsk === 'addPhotos') return reply({ ok: true, data: await snapAddPhotos(d) });
     if (d.snapAsk === 'openGroup') {
       document.querySelectorAll('dialog[open]').forEach((x) => x.close());
       SV.group = d.groupId || null; SV.date = ''; route();
@@ -13069,6 +13150,7 @@ const CODE = [
   ['sql-update47', 'Database step AU — “lunch and clock-out together” added to the work app policy', 'Run once, after step AT.'],
   ['sql-update48', 'Database step AV — phone-alert test with Shiftora closed, and pay stub deductions', 'Run once, after step AU.'],
   ['sql-update49', 'Database step AW — IncAtor can see which job sites are Completed (read-only)', 'Run once, after step AV.'],
+  ['sql-update50', 'Database step AX — photos from IncAtor’s Job Photos go into Snapora', 'Run once, after step AW.'],
   ['sql-admin', 'Make yourself the first administrator', 'Edit the two values, then run once.'],
   ['fn-drive-backup', 'Backup function (drive-backup)', 'Paste into a new Supabase Edge Function named drive-backup.'],
   ['fn-push-alerts', 'Phone alerts function (push-alerts)', 'Paste into a new Supabase Edge Function named push-alerts. Turn “Verify JWT” off.'],
